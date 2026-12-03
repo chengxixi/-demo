@@ -386,7 +386,7 @@ function normalizeVocabulary(s){
  s.packages.forEach(p=>p.comments=p.comments||[]);
  (s.reviews||[]).forEach(r=>{r.participantReviews=r.participantReviews||[];r.issues=r.issues||[]});
  s.packages.forEach(p=>{if(!p.technicalSpecification){const d=(s.documents||[]).filter(x=>x.packageId===p.id&&x.category==='project').at(-1);if(d){d.fileName=String(d.fileName||p.title+'-产品技术规格书.pdf').replace('项目说明书','产品技术规格书').replace('项目技术规格书','产品技术规格书');d.version='V1.0';p.technicalSpecification={documentId:d.id,fileName:d.fileName,size:d.size||0,type:d.mime||'application/pdf',version:'V1.0',updatedAt:d.uploadedAt,actor:d.uploadedBy||d.provider||p.owner,syncStatus:'success',syncTarget:'项目管理系统'};(s.reviews||[]).filter(r=>r.packageId===p.id).forEach(r=>(r.snapshot?.materials||[]).filter(x=>x.category==='project').forEach(x=>{x.fileName=String(x.fileName||d.fileName).replace('项目说明书','产品技术规格书').replace('项目技术规格书','产品技术规格书');x.version='V1.0'}))}}});
- s.packages.forEach(p=>{const assessments=(s.changes||[]).filter(c=>c.operation==='assessment'&&c.packageId===p.id),pending=assessments.filter(c=>c.status==='pending').sort((a,b)=>String(a.at).localeCompare(String(b.at)));pending.slice(0,-1).forEach(c=>{c.status='cancelled';c.cancelledAt=c.cancelledAt||stamp();c.cancelReason='同一开发需求包仅保留最新一条待审批变更'});assessments.forEach(c=>{if(!c.specification&&p.technicalSpecification)c.specification=clone(p.technicalSpecification);if(c.status!=='cancelled'&&!p.comments.some(x=>x.changeId===c.id)){p.comments.push({id:p.id+'-CHANGE-'+c.id,actor:c.actor||p.owner,text:'发起变更申请 '+c.id+'（'+(c.assessmentType||'需求变更')+'），当前状态：'+(c.status==='pending'?'待审批':c.status==='confirmed'?'审批通过':'审批驳回')+'。',at:c.at,reviewId:'',gate:'',round:'',issueId:'',system:true,changeId:c.id})}})});
+ s.packages.forEach(p=>{const assessments=(s.changes||[]).filter(c=>c.operation==='assessment'&&c.packageId===p.id);assessments.forEach(c=>{if(!c.specification&&p.technicalSpecification)c.specification=clone(p.technicalSpecification);if(c.status!=='cancelled'&&!p.comments.some(x=>x.changeId===c.id)){p.comments.push({id:p.id+'-CHANGE-'+c.id,actor:c.actor||p.owner,text:'发起变更申请 '+c.id+'（'+(c.assessmentType||'需求变更')+'），当前状态：'+(c.status==='pending'?'待审批':c.status==='confirmed'?'审批通过':'审批驳回')+'。',at:c.at,reviewId:'',gate:'',round:'',issueId:'',system:true,changeId:c.id})}})});
  if(!s.requirements.some(r=>r.id==='REQ-017'))s.requirements.push(makeReq('REQ-017','跟进 S20 售后换新流程说明',{source:'manual',manualCategory:'other',sourceDetails:{sourceDetail:'售后流程补充事项'},kind:'transaction',status:'active',line:'scale',product:'S20',owner:'pm-2',assignment:'manual',desired:day(6),createdAt:'2026-11-01T16:00:00',transaction:{department:'售后支持',owner:'pm-2',due:day(6),criteria:'完成换新条件、操作步骤及客服话术确认。',pomId:'POM-030',status:'处理中',result:''}}));
  s.counters.REQ=Math.max(Number(s.counters.REQ)||0,17);
  s.counters.POM=Math.max(Number(s.counters.POM)||0,...s.requirements.map(r=>Number(String(r.transaction?.pomId||'').match(/(\d+)$/)?.[1]||0)));
@@ -746,8 +746,7 @@ function getPackageTasks(){
  const tasks=[];
  state.packages.forEach(p=>{
   if(p.owner!==CONTEXT.currentUser||!['active','draft'].includes(p.status))return;
-  const pendingChange=pendingAssessment(p);
-  if(pendingChange)tasks.push({id:'task-change-'+pendingChange.id,type:'package',entityId:p.id,changeId:pendingChange.id,title:p.title,line:p.line,product:p.product,owner:pendingChange.assessedAt?p.owner:(p.external?.project?.manager||'pj-1'),due:'',level:p.level,category:'review',label:assessmentStatus(pendingChange),action:pendingChange.assessedAt?'审核变更':'填写影响评估',source:pendingChange.id+' · '+(pendingChange.assessmentType||'变更评估')});
+  for(const pendingChange of pendingAssessments(p))tasks.push({id:'task-change-'+pendingChange.id,type:'package',entityId:p.id,changeId:pendingChange.id,title:p.title,line:p.line,product:p.product,owner:pendingChange.assessedAt?p.owner:(p.external?.project?.manager||'pj-1'),due:'',level:p.level,category:'review',label:assessmentStatus(pendingChange),action:pendingChange.assessedAt?'审核变更':'填写影响评估',source:pendingChange.id+' · '+(pendingChange.assessmentType||'变更评估')});
   let category='review',label='待发起评审',action='准备评审';
   const g=currentGate(p);
   if(allPassed(p)){if(p.external.project&&p.external.project.syncStatus==='error'){category='sync';label='同步异常';action='重试同步'}else if(projectReadyForAcceptance(p.external.project)&&members(p).some(r=>!r.fulfilled)){category='accept';label='待确认实现';action='验收需求'}else return}
@@ -847,15 +846,15 @@ function packageProgress(p){
 }
 function renderPackageWorkbench(packages){
  if(!packages.length)return '<div class="package-workbench-empty">'+I('Search')+'<h3>暂无符合条件的开发需求包</h3><p>请调整筛选条件后重试。</p></div>';
- const pendingCount=packages.filter(p=>pendingAssessment(p)).length;
+ const pendingCount=packages.reduce((total,p)=>total+pendingAssessments(p).length,0);
  if(view.pendingChangeOnly&&!pendingCount)view.pendingChangeOnly=false;
- const visiblePackages=view.pendingChangeOnly?packages.filter(p=>pendingAssessment(p)):packages;
+ const visiblePackages=view.pendingChangeOnly?packages.filter(p=>pendingAssessments(p).length):packages;
  if(!visiblePackages.some(p=>p.id===view.packageId))view.packageId=visiblePackages[0].id;
  const p=pkgById(view.packageId),progress=packageProgress(p),panes=[['requirements','需求明细'],['review','评审与资料'],['planning','产品规划与里程碑'],['history','变更与记录']];
  let content=view.packagePane==='review'?renderPackageReview(p):view.packagePane==='planning'?renderLinks(p):view.packagePane==='history'?renderChanges(p):renderPackageOverview(p);
  content+=renderPackageComments(p);
  const actions=entityActions(p,'package')+(!['closed','hold'].includes(p.status)&&p.external.project?.status!=='production'&&p.gates?.[2]?.status!=='passed'?btn('转为 POM 事务','package-to-transaction',attrs(p.id),'small','ListChecks'):'');
- return '<div class="package-workbench"><aside class="package-rail"><div class="package-rail-head"><div class="row"><strong>开发需求包</strong><span class="spacer"></span><button type="button" class="package-change-filter '+(view.pendingChangeOnly?'active':'')+'" data-action="pending-changes" aria-pressed="'+view.pendingChangeOnly+'">待变更审批<b>'+pendingCount+'</b></button></div><span class="meta">'+visiblePackages.length+' 个 · '+(view.pendingChangeOnly?'仅显示待审批变更':'选择后在右侧处理')+'</span></div><div class="package-rail-list">'+visiblePackages.map(x=>{const pct=packageProgress(x),pending=pendingAssessment(x);return '<button class="package-rail-item '+(x.id===p.id?'active':'')+'" data-action="package-select" data-id="'+e(x.id)+'"><div class="package-rail-title">'+e(x.title)+'</div><div class="package-rail-meta"><span>'+e(x.id)+'</span><span>·</span><span>'+e(x.targetVersion)+'</span><span>·</span><span>'+e(packageDisplayStatus(x))+'</span></div>'+(pending?'<div class="package-rail-meta" style="margin-top:7px">'+badge(assessmentStatus(pending),'orange')+'<span>'+e(pending.id)+'</span></div>':'')+'<div class="package-progress"><i style="width:'+pct+'%"></i></div><div class="package-rail-meta" style="margin-top:6px"><span>'+pct+'%</span><span>·</span><span>'+members(x).length+' 条需求</span></div></button>'}).join('')+'</div></aside><section class="package-workspace"><div class="package-workspace-head"><div class="row wrap"><div class="grow"><h2>'+e(p.title)+'</h2><div class="meta">'+e(p.id)+' · '+e(kindLabel(p))+' · '+e(lineName(p.line))+' · '+e(p.currentVersion||'新品')+' → '+e(p.targetVersion)+'</div></div><div class="row wrap">'+flowBadge(packageDisplayStatus(p))+badge('完成度 '+progress+'%','blue')+actions+'</div></div><div class="package-workspace-summary"><div class="package-summary-item"><span>产品经理</span><strong>'+e(userName(p.owner))+'</strong></div><div class="package-summary-item"><span>当前评审</span><strong>'+e(GATES[currentGate(p)]+' · '+REVIEW_STATUS[p.gates[currentGate(p)].status])+'</strong></div><div class="package-summary-item"><span>需求明细</span><strong>'+members(p).length+' 条</strong></div><div class="package-summary-item"><span>目标版本</span><strong>'+e(p.targetVersion)+'</strong></div><div class="package-summary-item"><span>期望完成</span><strong>'+dateText(p.desired)+'</strong></div></div></div><nav class="package-workspace-tabs">'+panes.map(([key,label])=>'<button class="package-workspace-tab '+(view.packagePane===key?'active':'')+'" data-action="package-pane" data-value="'+key+'">'+label+'</button>').join('')+'</nav><div class="package-workspace-body">'+content+'</div></section></div>';
+ return '<div class="package-workbench"><aside class="package-rail"><div class="package-rail-head"><div class="row"><strong>开发需求包</strong><span class="spacer"></span><button type="button" class="package-change-filter '+(view.pendingChangeOnly?'active':'')+'" data-action="pending-changes" aria-pressed="'+view.pendingChangeOnly+'">待变更审批<b>'+pendingCount+'</b></button></div><span class="meta">'+visiblePackages.length+' 个 · '+(view.pendingChangeOnly?'仅显示待审批变更':'选择后在右侧处理')+'</span></div><div class="package-rail-list">'+visiblePackages.map(x=>{const pct=packageProgress(x),pending=pendingAssessments(x),latest=pending.at(-1);return '<button class="package-rail-item '+(x.id===p.id?'active':'')+'" data-action="package-select" data-id="'+e(x.id)+'"><div class="package-rail-title">'+e(x.title)+'</div><div class="package-rail-meta"><span>'+e(x.id)+'</span><span>·</span><span>'+e(x.targetVersion)+'</span><span>·</span><span>'+e(packageDisplayStatus(x))+'</span></div>'+(latest?'<div class="package-rail-meta" style="margin-top:7px">'+badge(pending.length>1?pending.length+' 条进行中变更':assessmentStatus(latest),'orange')+'<span>'+e(latest.id)+'</span></div>':'')+'<div class="package-progress"><i style="width:'+pct+'%"></i></div><div class="package-rail-meta" style="margin-top:6px"><span>'+pct+'%</span><span>·</span><span>'+members(x).length+' 条需求</span></div></button>'}).join('')+'</div></aside><section class="package-workspace"><div class="package-workspace-head"><div class="row wrap"><div class="grow"><h2>'+e(p.title)+'</h2><div class="meta">'+e(p.id)+' · '+e(kindLabel(p))+' · '+e(lineName(p.line))+' · '+e(p.currentVersion||'新品')+' → '+e(p.targetVersion)+'</div></div><div class="row wrap">'+flowBadge(packageDisplayStatus(p))+badge('完成度 '+progress+'%','blue')+actions+'</div></div><div class="package-workspace-summary"><div class="package-summary-item"><span>产品经理</span><strong>'+e(userName(p.owner))+'</strong></div><div class="package-summary-item"><span>当前评审</span><strong>'+e(GATES[currentGate(p)]+' · '+REVIEW_STATUS[p.gates[currentGate(p)].status])+'</strong></div><div class="package-summary-item"><span>需求明细</span><strong>'+members(p).length+' 条</strong></div><div class="package-summary-item"><span>目标版本</span><strong>'+e(p.targetVersion)+'</strong></div><div class="package-summary-item"><span>期望完成</span><strong>'+dateText(p.desired)+'</strong></div></div></div><nav class="package-workspace-tabs">'+panes.map(([key,label])=>'<button class="package-workspace-tab '+(view.packagePane===key?'active':'')+'" data-action="package-pane" data-value="'+key+'">'+label+'</button>').join('')+'</nav><div class="package-workspace-body">'+content+'</div></section></div>';
 }
 function render(){
  const focused=document.activeElement,focusId=focused&&focused.id,selection=focused&&focused.selectionStart;
@@ -950,12 +949,18 @@ function renderMilestones(p){
  const m=p.milestones||{},reqLocked=p.gates[1].status==='passed',initLocked=p.gates[2].status==='passed';
  return '<section class="card"><div class="section-head"><div><h3>关键里程碑</h3><p class="muted">需求评审、立项评审为评审节点；立项评审发起前六个里程碑必须全部完成。</p></div>'+btn('维护里程碑','milestones',attrs(p.id),'small','CalendarDays')+'</div><dl class="kv">'+kv('启动规划',dateText(m.planningStart)+' · 创建时自动生成')+kv('需求评审',dateText(m.requirementReview)+(reqLocked?' · 已冻结':''))+kv('立项评审',dateText(m.initiationReview)+(reqLocked||initLocked?' · 已冻结':''))+kv('试产',dateText(m.trial)+(initLocked?' · 已冻结':''))+kv('量产',dateText(m.pilot)+(initLocked?' · 已冻结':''))+kv('上市',dateText(m.launch)+(initLocked?' · 已冻结':''))+'</dl><div class="notice">需求评审通过后前三项冻结；立项评审通过后六项全部冻结。冻结后只能走产品规划变更审批并同步回写。</div></section>';
 }
-function pendingAssessment(p){return state.changes.filter(c=>c.operation==='assessment'&&c.packageId===p.id&&c.status==='pending').at(-1)}
+function pendingAssessments(p){return state.changes.filter(c=>c.operation==='assessment'&&c.packageId===p.id&&c.status==='pending')}
 function canStartAssessment(p){return p?.gates[2].status==='passed'&&p.external?.project?.status!=='production'}
 function assessmentStatus(c){
  return ({confirmed:'审批通过',rejected:'审批驳回',cancelled:'已取消'})[c.status]||(c.assessedAt?'待审批':'待项目管理评估');
 }
 const PRN_ROLES={supervisor:'项目部主管',director:'研发总监',vp:'研发副总'};
+const DEMAND_CHANGE_TYPES={
+ '产品需求变更':'产品需求变更',
+ '客户/品牌需求变更':'客户/品牌需求变更',
+ '技术变更':'技术变更',
+ '环境变更':'环境变更'
+};
 function pendingApprovalRoles(c){
  if(c.status!=='pending'||!c.assessedAt)return [];
  const approved=new Set((c.approvals||[]).filter(row=>row.result==='approved').map(row=>row.role));
@@ -994,8 +999,6 @@ function recordAssessmentApproval(change,role,result,opinion,at){
  return approved?'审核通过，变更已生效':result==='rejected'?'申请已驳回':'审核已记录，等待其余审核人';
 }
 function assessmentAction(p){
- const pending=pendingAssessment(p);
- if(pending)return btn('查看变更申请','detail',attrs(pending.id,'change'),'small primary','ArrowRight');
  return canStartAssessment(p)?btn('发起需求变更','ecr-assessment',attrs(p.id),'small primary','ClipboardCheck'):'';
 }
 function packageRequirementSource(requirement,p){
@@ -1141,7 +1144,7 @@ function renderPackageVersionRecords(p){
 function renderChanges(p){
  const cs=state.changes.filter(c=>c.packageId===p.id||c.targetId===p.id||c.sourceId===p.id).slice().reverse();
  return renderPackageVersionRecords(p)+
- '<section class="card"><div class="section-head"><div><h3>变更评估与审批</h3><p class="muted">立项后由需求池发起，统一评估技术、成本和项目计划影响，并保留审批结论。</p></div><div class="row">'+btn('查看变更规则','info-help',attrs(p.id)+' data-topic="change"','small','Info')+assessmentAction(p,pendingAssessment(p)?'编辑':'发起变更评估')+'</div></div>'+(cs.length?cs.map(renderChangeRecord).join(''):'<p class="muted">暂无变更评估或历史范围变更记录。</p>')+'</section>';
+ '<section class="card"><div class="section-head"><div><h3>变更评估与审批</h3><p class="muted">立项后由需求池发起，统一评估技术、成本和项目计划影响，并保留审批结论。</p></div><div class="row">'+btn('查看变更规则','info-help',attrs(p.id)+' data-topic="change"','small','Info')+assessmentAction(p)+'</div></div>'+(cs.length?cs.map(renderChangeRecord).join(''):'<p class="muted">暂无变更评估或历史范围变更记录。</p>')+'</section>';
 }
 function renderReviewDetail(r){
  const p=pkgById(r.packageId);
@@ -1182,11 +1185,12 @@ function renderTransactionPackageProgress(p){
 }
 function renderTransactionPackageHistory(p){return renderTransactionPackageVersionHistory(p)+'<section class="card"><h3>事务包操作记录</h3>'+history('transactionPackage',p.id)+'</section>'}
 function renderChangeDetail(c){
+ const exportButton=c.status==='confirmed'?btn('导出 PDF','export-change-pdf',attrs(c.id),'small primary','FileText'):'';
  const previous=state.changes.find(change=>change.id===c.retryOf);
  const successor=state.changes.find(change=>change.retryOf===c.id);
  const retryButton=canRetryAssessment(c)?btn('编辑并重新发起','ecr-assessment',attrs(c.packageId)+' data-retry="'+e(c.id)+'"','small primary','Pencil'):'';
  const historyEntry=previous?'<div class="notice">已带入上一轮申请与影响评估。'+btn('查看上一轮审核记录 · '+e(previous.id),'detail',attrs(previous.id,'change'),'small')+'</div>':'';
- const resubmission=successor?btn('查看重发申请 · '+e(successor.id),'detail',attrs(successor.id,'change'),'small'):retryButton;
+ const resubmission=successor?btn('查看重发申请 · '+e(successor.id),'detail',attrs(successor.id,'change'),'small'):retryButton+exportButton;
  const manager=pkgById(c.packageId)?.external?.project?.manager;
  const assessmentEntry=c.status==='pending'&&!c.assessedAt?'<p class="muted">已进入项目管理评估待办。负责人：'+e(userName(manager))+'。</p>'+btn('模拟项目管理填写评估','change-impact',attrs(c.id),'small primary','Pencil'):'';
  const approvals=(c.approvals||[]).map(row=>'<div class="review-row"><strong>'+e(PRN_ROLES[row.role])+' · '+(row.result==='approved'?'通过':'驳回')+'</strong><p class="paragraph">'+e(row.opinion)+'</p><div class="meta">'+timeText(row.at)+'</div></div>').join('');
@@ -1198,6 +1202,54 @@ function renderChangeDetail(c){
  '<section class="card"><h3>产品技术规格书</h3><dl class="kv">'+kv('文件编号',e(spec?.fileNumber||(pkgById(c.packageId)?specificationFileNumber(pkgById(c.packageId)):'—')))+'</dl>'+(c.specificationCandidate&&c.status!=='confirmed'?'<p class="paragraph">申请文件：'+e(c.specificationCandidate.fileName)+' · '+(c.status==='pending'?'待审批生效':'未启用')+'</p>':spec?'<dl class="kv">'+kv('文件名称',e(spec.fileName))+kv('当前版本',e(spec.version))+kv('更新时间',timeText(spec.updatedAt))+kv('同步状态',badge('已同步项目管理系统','green'))+'</dl>':'<p class="muted">暂未提交产品技术规格书。</p>')+'</section>'+
  comparison+'<section class="card"><h3>变更影响评估</h3>'+assessmentEntry+'<dl class="kv">'+kv('技术影响',e(c.technicalImpact||'—'))+kv('成本影响',e(c.costImpact||'—'))+kv('项目计划影响',e(c.scheduleImpact||'—'))+kv('刷新基准',c.refreshBaseline==='yes'?'需要':c.refreshBaseline==='no'?'不需要':'待评估')+'</dl></section>'+
  '<section class="card"><div class="section-head"><h3>审批流程</h3>'+badge(statusText,color)+'</div>'+approvals+(c.status==='pending'?'<div class="row wrap">'+approvalActions+(!c.assessedAt?btn('编辑申请','ecr-assessment',attrs(c.packageId)+' data-change="'+c.id+'"','','Pencil'):'')+btn('取消申请','cancel-change',attrs(c.id))+'</div>':'<dl class="kv">'+kv('审核结论',e(statusText))+kv('审核时间',timeText(c.reviewedAt))+kv('审核意见',e(c.reviewOpinion||'—'))+'</dl>')+'</section>';
+}
+function buildChangePrintDocument(c){
+ if(c?.operation!=='assessment'||c.status!=='confirmed')fail('变更审核通过后才能导出 PDF');
+ const pack=pkgById(c.packageId),spec=c.specification,original=c.originalRequirement;
+ const field=(label,value)=>'<div class="field"><dt>'+e(label)+'</dt><dd>'+e(value||'—')+'</dd></div>';
+ const textBlock=(label,value)=>'<h3>'+e(label)+'</h3><p>'+e(value||'—')+'</p>';
+ const approvalRows=change=>{
+  const rows=change.approvals||[];
+  if(rows.length)return rows.map(row=>'<div class="record"><strong>'+e(PRN_ROLES[row.role]||row.role)+' · '+(row.result==='approved'?'通过':'驳回')+'</strong><span>　'+e(timeText(row.at))+'</span><p>'+e(row.opinion||'—')+'</p></div>').join('');
+  return field('审核人 / 时间',userName(change.reviewer)+' · '+timeText(change.reviewedAt))+textBlock('审核意见',change.reviewOpinion);
+ };
+ const previousRounds=[],seen=new Set([c.id]);
+ for(let id=c.retryOf;id&&!seen.has(id);){
+  const previous=state.changes.find(change=>change.id===id&&change.packageId===c.packageId&&change.operation==='assessment');
+  if(!previous)break;
+  seen.add(id);previousRounds.unshift(previous);id=previous.retryOf;
+ }
+ return '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>'+e(c.id)+' 变更审批记录</title><style>'+
+  '@page{size:A4;margin:15mm 16mm}*{box-sizing:border-box}body{font:11pt/1.55 "Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;color:#182238;max-width:178mm;margin:24px auto;padding:0 14px}'+
+  'h1{font-size:22pt;margin:0 0 4px}h2{font-size:14pt;margin:18px 0 8px;border-bottom:1px solid #c9d2e0;padding-bottom:4px}h3{font-size:11pt;margin:10px 0 2px}h2,h3{break-after:avoid}'+
+  'dl{margin:6px 0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:7px 22px}.field{min-width:0}dt{font-size:9pt;color:#475569}dd{margin:0}p{margin:3px 0 7px}p,dd,.record{overflow-wrap:anywhere;white-space:pre-wrap}'+
+  '.meta,.record span{font-size:9pt;color:#475569}.record{border-bottom:1px solid #dde3eb;padding:5px 0}.toolbar{display:flex;justify-content:flex-end;margin-bottom:12px}button{padding:8px 14px;cursor:pointer}@media print{body{max-width:none;margin:0;padding:0}.toolbar{display:none}}'+
+  '</style></head><body><div class="toolbar"><button type="button" onclick="window.print()">打印 / 另存为 PDF</button></div><h1>变更审批记录</h1><p class="meta">'+e(c.id)+' · 审批通过</p>'+
+  '<h2>申请与生效信息</h2><dl class="grid">'+field('项目名称',c.projectName||pack?.title)+field('开发需求包',c.packageId)+field('变更类型',c.assessmentType)+
+  field('申请人 / 申请日期',userName(c.actor)+' · '+dateText(c.appliedAt))+field('生效时间',timeText(c.reviewedAt))+field('生效需求版本',c.approvedPackageVersion)+field('新增需求明细',c.effectiveRequirementId)+field('是否刷新基准',refreshBaselineLabel(c))+'</dl>'+
+  textBlock('变更原因',c.reason)+textBlock('变更内容',c.proposedRequirement)+
+  (original?'<h2>变更前需求快照 · V'+e(original.version)+'</h2><p>'+e(original.scope)+'</p>'+(original.items||[]).map(item=>'<div class="record"><strong>'+e(item.id+' · '+item.title)+'</strong><p>'+e(item.scope)+'</p><p>验收要求：'+e(item.acceptance||'—')+'</p></div>').join(''):'')+
+  '<h2>影响评估</h2><dl class="grid">'+field('评估负责人',userName(c.assessor))+field('评估完成时间',timeText(c.assessedAt))+'</dl>'+
+  textBlock('技术影响',c.technicalImpact)+textBlock('成本影响',c.costImpact)+textBlock('项目计划影响',c.scheduleImpact)+
+  '<h2>产品技术规格书</h2><dl class="grid">'+field('是否涉及升版',c.specificationImpact==='yes'?'是':c.specificationImpact==='no'?'否':'—')+field('文件编号',spec?.fileNumber||(pack?specificationFileNumber(pack):''))+
+  field('文件名称',spec?.fileName)+field('规格书版本',spec?.version)+'</dl>'+
+  '<h2>本轮审核记录</h2>'+approvalRows(c)+
+  (previousRounds.length?'<h2>历史审核记录</h2>'+previousRounds.map(change=>'<h3>'+e(change.id)+' · '+e(assessmentStatus(change))+'</h3>'+approvalRows(change)).join(''):'')+'</body></html>';
+}
+function refreshBaselineLabel(change){
+ return change.refreshBaseline==='yes'?'需要刷新':change.refreshBaseline==='no'?'无需刷新':'未记录';
+}
+function exportChangePdf(id){
+ const change=state.changes.find(item=>item.id===id);
+ const report=buildChangePrintDocument(change);
+ const popup=window.open('','_blank');
+ if(!popup)fail('请允许打开打印预览窗口，再导出 PDF');
+ popup.opener=null;
+ popup.document.open();
+ popup.document.write(report);
+ popup.document.close();
+ const print=()=>{if(!popup.closed){popup.focus();popup.print()}};
+ if(popup.document.fonts)popup.document.fonts.ready.then(print);else setTimeout(print,0);
 }
 function specificationFileNumber(p,doc){
  return p.technicalSpecification?.fileNumber||p.external?.project?.technicalSpecification?.fileNumber||doc?.fileNumber||
@@ -1221,7 +1273,7 @@ function syncSpecificationByNumber(p,specification){
 function canRetryAssessment(change){
  if(change?.operation!=='assessment'||change.status!=='rejected'||change.actor!==CONTEXT.currentUser)return false;
  const pack=pkgById(change.packageId);
- return canStartAssessment(pack)&&!pendingAssessment(pack)&&!state.changes.some(item=>item.retryOf===change.id);
+ return canStartAssessment(pack)&&!state.changes.some(item=>item.retryOf===change.id);
 }
 function retryAssessmentDraft(change){
  return {
@@ -1386,6 +1438,7 @@ function openInfoHelp(topic,id,gate){
   body='<section class="card"><h3>立项前</h3><p class="paragraph">在需求池内通过需求版本升级及复审确认变更。</p></section>'+
    '<section class="card"><h3>立项评审通过后、转量前</h3><h4>发起与影响评估</h4><ol><li>立项评审通过后即可发起变更，包括项目状态仍为待立项。发起人按开发需求包填写变更内容，系统保留原始需求。</li><li>项目经理（项目管理）收到消息提醒后，填写技术、成本和计划影响，并选择是否刷新基准。</li></ol>'+
    '<p class="paragraph">新变更编号采用 DCR + 年月日（YYYYMMDD）+ 流水号，例如 DCR202612030001。所有需求变更共用同一流水，跨需求包和日期连续递增。</p>'+
+   '<p class="paragraph">同一开发需求包已有申请审核中时，可以继续发起新变更。每条变更独立评估、审核和生效。</p>'+
    '<h4>按刷新基准的选择审核</h4><ul><li>无需刷新基准：项目部主管审核，通过后变更生效。</li><li>需要刷新基准：项目部主管先审核。通过后，研发总监与研发副总并行审核。两位均通过后，变更生效并刷新基准。</li></ul>'+
    '<p class="paragraph">任一审核人驳回即结束本轮。原发起人可编辑后重新发起，申请内容、附件和影响评估会带入，原审核记录可回查。项目管理确认评估后，从项目部主管开始重新审核。</p>'+
    '<h4>生效与规格书同步</h4><p class="paragraph">审批通过后新增一条需求明细，原需求保留。需求包自动升版并保存新快照，升版规则与是否刷新基准无关。影响规格书时，随申请提交新版，审批通过后，以相同文件编号（项目编号 + -DHF-006）更新 PM 系统中的同一份规格书。升版时文件编号保持不变。驳回或取消时，受控版本保持原样。</p>'+
@@ -1532,7 +1585,7 @@ function renderModal(){
   const change=state.changes.find(x=>x.id===(m.retryId||m.changeId)),currentSpec=currentProjectSpecification(p);
   title=m.retryId?'编辑并重新发起':change?'编辑变更申请':'发起需求变更';
   submit=m.retryId?'重新提交评估':change?'保存修改':'提交项目管理评估';
-  body='<div class="notice">按开发需求包提交独立变更申请，提交后由项目管理填写影响评估。系统保留原始需求供对照。</div>'+field('项目名称 *','projectName',v.projectName||p.title,'text','required readonly')+'<div class="grid2">'+sel('变更类型 *','assessmentType',options({'产品需求变更':'产品需求变更','技术方案变更':'技术方案变更','范围变更':'范围变更','计划变更':'计划变更','成本变更':'成本变更'},v.assessmentType||'产品需求变更'),'required')+field('申请时间 *','appliedAt',v.appliedAt||day(0),'date','required')+'</div>'+area('变更原因描述 *','reason',v.reason,'required placeholder="说明变更背景和原因"')+area('拟变更需求内容 *','proposedRequirement',v.proposedRequirement,'required placeholder="填写最新的拟变更需求及验收要求"')+renderAssessmentSpecification(currentSpec,change,v,currentSpec?.fileNumber||specificationFileNumber(p));
+  body='<div class="notice">按开发需求包提交独立变更申请，提交后由项目管理填写影响评估。系统保留原始需求供对照。</div>'+field('项目名称 *','projectName',v.projectName||p.title,'text','required readonly')+'<div class="grid2">'+sel('变更类型 *','assessmentType',options(DEMAND_CHANGE_TYPES,Object.hasOwn(DEMAND_CHANGE_TYPES,v.assessmentType)?v.assessmentType:'','请选择变更类型'),'required')+field('申请时间 *','appliedAt',v.appliedAt||day(0),'date','required')+'</div>'+area('变更原因描述 *','reason',v.reason,'required placeholder="说明变更背景和原因"')+area('拟变更需求内容 *','proposedRequirement',v.proposedRequirement,'required placeholder="填写最新的拟变更需求及验收要求"')+renderAssessmentSpecification(currentSpec,change,v,currentSpec?.fileNumber||specificationFileNumber(p));
  }else if(m.kind==='change-impact'){
   const c=state.changes.find(x=>x.id===m.id);
   title='项目管理填写变更影响评估';submit='提交项目部主管审核';
@@ -1544,7 +1597,7 @@ function renderModal(){
    sel('是否刷新基准 *','refreshBaseline',options({no:'不需要 · 项目部主管审核',yes:'需要 · 项目部主管审核后，研发总监和研发副总并行审核'},c.refreshBaseline,'请选择'),'required');
  }else if(m.kind==='change-approval'){
   const c=state.changes.find(x=>x.id===m.id);title='审核变更申请';submit='确认审核';
-  body='<dl class="kv">'+kv('项目名称',e(c.projectName||'—'))+kv('变更类型',e(c.assessmentType||'—'))+kv('申请人 / 时间',e(userName(c.actor))+' · '+dateText(c.appliedAt))+kv('变更原因',e(c.reason||'—'))+kv('技术影响',e(c.technicalImpact||'—'))+kv('成本影响',e(c.costImpact||'—'))+kv('项目计划影响',e(c.scheduleImpact||'—'))+'</dl>'+sel('审核结论 *','approvalResult',options({approved:'通过',rejected:'驳回'},v.approvalResult||'approved'),'required')+kv('当前审核角色',e(PRN_ROLES[m.actor]))+area('审核意见 *','reviewOpinion',v.reviewOpinion,'required placeholder="填写风险判断、处理要求或审批依据"');
+  body='<dl class="kv">'+kv('项目名称',e(c.projectName||'—'))+kv('变更类型',e(c.assessmentType||'—'))+kv('申请人 / 时间',e(userName(c.actor))+' · '+dateText(c.appliedAt))+kv('变更原因',e(c.reason||'—'))+kv('技术影响',e(c.technicalImpact||'—'))+kv('成本影响',e(c.costImpact||'—'))+kv('项目计划影响',e(c.scheduleImpact||'—'))+kv('是否刷新基准',e(refreshBaselineLabel(c)))+'</dl>'+sel('审核结论 *','approvalResult',options({approved:'通过',rejected:'驳回'},v.approvalResult||'approved'),'required')+kv('当前审核角色',e(PRN_ROLES[m.actor]))+area('审核意见 *','reviewOpinion',v.reviewOpinion,'required placeholder="填写风险判断、处理要求或审批依据"');
  }else if(m.kind==='confirm-change'){
   const c=state.changes.find(x=>x.id===m.id);title='确认范围变更';submit='确认变更并开启复审';
   body='<div class="notice warn">确认后生成新工作版本；原批准基线及评审记录继续保留，关联系统仍保留原批准范围，待复审后更新。</div><dl class="kv">'+kv('变更编号',e(c.id))+kv('涉及条目',e(c.ids.join('、')))+kv('变更原因',e(c.reason))+kv('评审范围',c.impact==='feasibility'?'重新完成三个关口':'重新确认需求与立项范围')+'</dl>'+area('变更确认依据 *','evidence','','required');
@@ -1874,9 +1927,10 @@ function submitModal(event){
    const file=ROOT.querySelector('#business-form input[name="specFile"]')?.files?.[0];
    const candidate=file?{fileName:file.name,size:file.size,mime:file.type}:clone((existing||previous)?.specificationCandidate||null);
    if(v.specificationImpact==='yes'&&!candidate)fail('请上传拟升版的产品技术规格书');
-   const values={projectName:requireText(v.projectName,'项目名称'),assessmentType:requireText(v.assessmentType,'变更类型'),appliedAt:requireText(v.appliedAt,'申请时间'),reason:requireText(v.reason,'变更原因描述'),proposedRequirement,specificationImpact:v.specificationImpact,specificationCandidate:v.specificationImpact==='yes'?candidate:null};
+   if(!Object.hasOwn(DEMAND_CHANGE_TYPES,v.assessmentType))fail('请选择有效的变更类型');
+   const values={projectName:requireText(v.projectName,'项目名称'),assessmentType:v.assessmentType,appliedAt:requireText(v.appliedAt,'申请时间'),reason:requireText(v.reason,'变更原因描述'),proposedRequirement,specificationImpact:v.specificationImpact,specificationCandidate:v.specificationImpact==='yes'?candidate:null};
    if(existing){Object.assign(existing,values,{updatedAt:stamp(),updatedBy:CONTEXT.currentUser});audit('package',p.id,'编辑变更评估',existing.id+' · '+existing.assessmentType+' · 待项目管理评估');message='变更申请已更新，等待项目管理评估';next=null}
-   else{if(pendingAssessment(p))fail('同一个开发需求包一次只能存在一条待审批变更，请先编辑或处理当前申请');const record={id:nextDemandChangeId(),changeType:'需求池变更评估',operation:'assessment',packageId:p.id,targetId:p.id,sourceId:p.id,ids:[],originalRequirement:{version:p.version,scope:p.scope,items:members(p).map(({id,title,scope,acceptance})=>({id,title,scope,acceptance}))},...values,...(previous?retryAssessmentDraft(previous):{}),status:'pending',at:stamp(),actor:CONTEXT.currentUser};state.changes.push(record);p.comments=p.comments||[];p.comments.push({id:p.id+'-CHANGE-'+record.id,actor:CONTEXT.currentUser,text:'发起变更申请 '+record.id+'（'+record.assessmentType+'），当前状态：待项目管理评估。',at:record.at,reviewId:'',gate:'',round:'',issueId:'',system:true,changeId:record.id});audit('package',p.id,previous?'重新发起变更评估':'发起变更评估',record.id+(previous?' · 原申请 '+previous.id:'')+' · '+record.assessmentType+' · 已生成项目管理评估待办；评论区已自动记录');message='申请已提交，已记录项目管理评估提醒';next={type:'change',id:record.id}}
+   else{const record={id:nextDemandChangeId(),changeType:'需求池变更评估',operation:'assessment',packageId:p.id,targetId:p.id,sourceId:p.id,ids:[],originalRequirement:{version:p.version,scope:p.scope,items:members(p).map(({id,title,scope,acceptance})=>({id,title,scope,acceptance}))},...values,...(previous?retryAssessmentDraft(previous):{}),status:'pending',at:stamp(),actor:CONTEXT.currentUser};state.changes.push(record);p.comments=p.comments||[];p.comments.push({id:p.id+'-CHANGE-'+record.id,actor:CONTEXT.currentUser,text:'发起变更申请 '+record.id+'（'+record.assessmentType+'），当前状态：待项目管理评估。',at:record.at,reviewId:'',gate:'',round:'',issueId:'',system:true,changeId:record.id});audit('package',p.id,previous?'重新发起变更评估':'发起变更评估',record.id+(previous?' · 原申请 '+previous.id:'')+' · '+record.assessmentType+' · 已生成项目管理评估待办；评论区已自动记录');message='申请已提交，已记录项目管理评估提醒';next={type:'change',id:record.id}}
   }else if(m.kind==='change-impact'){
    const c=state.changes.find(x=>x.id===m.id&&x.operation==='assessment');
    if(!c||c.status!=='pending'||c.assessedAt)fail('该申请不在待评估阶段');
@@ -1970,6 +2024,7 @@ function handleAction(el){
  else if(a==='close-priority')ROOT.querySelector('#priority-dialog').close();
  else if(a==='flow-help')openFlowHelp();
  else if(a==='info-help')openInfoHelp(el.dataset.topic,id,el.dataset.gate);
+ else if(a==='export-change-pdf')exportChangePdf(id);
  else if(a==='remind-reviewers'){
   const review=state.reviews.find(r=>r.id===id&&r.status==='reviewing');
   const recipients=review?pendingReviewers(review):[];
